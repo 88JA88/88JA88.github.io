@@ -213,8 +213,8 @@ function run(raw){
  $('entry').value=f;setcalc(f,evaluate(f,state.mem))
  }catch(e){message('À vérifier : '+e.message)}
 }
-$('calc').onclick=()=>{stopDictation();run($('entry').value)};$('entry').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();run($('entry').value)}};
-$('new').onclick=()=>{stopDictation();run('Nouveau calcul');$('entry').value='';preview();$('entry').focus()};$('undo').onclick=()=>run('Annule');
+$('calc').onclick=()=>{run($('entry').value);if(rebaseDictation)rebaseDictation()};$('entry').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();run($('entry').value)}};
+$('new').onclick=()=>{run('Nouveau calcul');$('entry').value='';if(rebaseDictation)rebaseDictation();preview();$('entry').focus()};$('undo').onclick=()=>run('Annule');
 $('store').onclick=()=>{try{if(state.value===null)throw Error('Aucun résultat');memset($('name').value,state.value)}catch(e){message(e.message)}};
 $('list').onclick=()=>run('Liste les mémoires');
 $('export').onclick=()=>{$('json').value=JSON.stringify(state.mem,null,2);message('JSON prêt à copier.')};
@@ -242,7 +242,7 @@ function processFinalSpeech(base, segment){
  }
  return current;
 }
-let Speech=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null;
+let Speech=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null,rebaseDictation=null;
 function stopDictation(){
  if(!rec)return;
  let old=rec;rec=null;
@@ -253,16 +253,18 @@ function stopDictation(){
 $('mic').onclick=()=>{
  if(!Speech){message('Dictée indisponible ici. Essaie Chrome ou saisis le texte.');return}
  if(rec){rec.stop();return}
- try{rec=new Speech();rec.lang='fr-FR';rec.interimResults=true;rec.continuous=true;let base=$('entry').value.trim(),processed=0;let r=rec;
+ try{rec=new Speech();rec.lang='fr-FR';rec.interimResults=true;rec.continuous=true;let base=$('entry').value.trim(),processed=0,lastResults=0;let r=rec;
+ rebaseDictation=()=>{base=$('entry').value.trim();processed=lastResults};
  r.onstart=()=>{$('mic').textContent='■ Terminer la dictée';message('Écoute en cours…')};
  r.onresult=e=>{
+  lastResults=e.results.length;
   while(processed<e.results.length && e.results[processed].isFinal){base=processFinalSpeech(base,e.results[processed][0].transcript);processed++}
   let interim=Array.from(e.results).slice(processed).map(x=>x[0].transcript).join(' ');
   $('entry').value=[base,interim].filter(Boolean).join(' ').trim();preview();
  };
  r.onerror=e=>message('Dictée interrompue : '+e.error);
- r.onend=()=>{rec=null;$('mic').textContent='🎙 Dicter';if($('status').textContent==='Écoute en cours…')message('Vérifie le texte puis clique sur Calculer.')};r.start()
- }catch(e){rec=null;message('Microphone indisponible.')}
+ r.onend=()=>{rec=null;rebaseDictation=null;$('mic').textContent='🎙 Dicter';if($('status').textContent==='Écoute en cours…')message('Vérifie le texte puis clique sur Calculer.')};r.start()
+ }catch(e){rec=null;rebaseDictation=null;message('Microphone indisponible.')}
 };
 render();preview()
 })();
