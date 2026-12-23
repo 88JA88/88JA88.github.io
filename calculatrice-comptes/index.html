@@ -213,8 +213,8 @@ function run(raw){
  $('entry').value=f;setcalc(f,evaluate(f,state.mem))
  }catch(e){message('À vérifier : '+e.message)}
 }
-$('calc').onclick=()=>run($('entry').value);$('entry').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();run($('entry').value)}};
-$('new').onclick=()=>{run('Nouveau calcul');$('entry').value='';preview();$('entry').focus()};$('undo').onclick=()=>run('Annule');
+$('calc').onclick=()=>{stopDictation();run($('entry').value)};$('entry').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();run($('entry').value)}};
+$('new').onclick=()=>{stopDictation();run('Nouveau calcul');$('entry').value='';preview();$('entry').focus()};$('undo').onclick=()=>run('Annule');
 $('store').onclick=()=>{try{if(state.value===null)throw Error('Aucun résultat');memset($('name').value,state.value)}catch(e){message(e.message)}};
 $('list').onclick=()=>run('Liste les mémoires');
 $('export').onclick=()=>{$('json').value=JSON.stringify(state.mem,null,2);message('JSON prêt à copier.')};
@@ -243,6 +243,13 @@ function processFinalSpeech(base, segment){
  return current;
 }
 let Speech=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null;
+function stopDictation(){
+ if(!rec)return;
+ let old=rec;rec=null;
+ old.onresult=null;old.onstart=null;old.onend=null;old.onerror=null;
+ try{old.stop()}catch(e){}
+ $('mic').textContent='🎙 Dicter';
+}
 $('mic').onclick=()=>{
  if(!Speech){message('Dictée indisponible ici. Essaie Chrome ou saisis le texte.');return}
  if(rec){rec.stop();return}
