@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Calculatrice vocale</title>
+<style>
+[hidden]{display:none!important}:root{color-scheme:light dark;--accent:#176c56;--line:#8c9995}*{box-sizing:border-box}body{font:17px system-ui,sans-serif;margin:0;background:light-dark(#f3f6f4,#191d1b);color:light-dark(#17231e,#f1f5f2)}main{max-width:900px;margin:auto;padding:20px}h1{font-size:1.75rem;margin:0 0 6px}p{margin:8px 0}section{background:light-dark(white,#252b28);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}textarea,input,button{font:inherit}textarea,input{width:100%;padding:12px;border:1px solid var(--line);border-radius:8px;background:light-dark(white,#171b19);color:inherit}textarea{min-height:100px;resize:vertical}button{padding:10px 15px;border:1px solid var(--line);border-radius:9px;cursor:pointer;background:light-dark(#f3f6f4,#303733);color:inherit}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid #45a98c;outline-offset:2px}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center}#result{font-size:clamp(2rem,6vw,3.3rem);font-weight:700;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}#formula,#status,small{overflow-wrap:anywhere}#status{min-height:1.5em;color:light-dark(#42574c,#c5d5cb)}h2{font-size:1.15rem;margin:0 0 10px}ul{padding-left:22px}li{margin:6px 0}details{margin-top:12px}summary{cursor:pointer}label{display:block;font-weight:600;margin-bottom:8px}.muted{font-size:.9rem;color:light-dark(#42574c,#c5d5cb)}
+</style></head><body><main>
+<h1>Calculatrice vocale</h1>
+<section><label for="entry">Calcul ou commande</label><textarea id="entry" placeholder="Par exemple 9,90 + 12,99 + 373"></textarea>
+<div class="row"><button id="mic" class="primary">🎙 Dicter</button><button id="calc" class="primary">Calculer</button><button id="new">Nouveau calcul</button><button id="undo">Annuler</button></div><p id="status" role="status" aria-live="polite">Calculatrice prête.</p>
+</section>
+<section hidden aria-live="polite"><h2>Montants reconnus</h2><p id="preview" style="font-size:1.5rem;overflow-wrap:anywhere">—</p><p id="preview-total" style="font-size:1.5rem;font-weight:bold">Total provisoire : 0</p><p class="muted">Vérifie les montants affichés. Tu peux corriger le texte ci-dessus.</p></section><section aria-live="polite"><h2>Résultat</h2><p id="formula"></p><div id="result">—</div><div class="row" hidden><button id="copy">Copier le résultat</button><button id="read">Lire le résultat</button></div></section>
+<section hidden><h2>Mémoires</h2><div class="row"><input id="name" aria-label="Nom de la mémoire" placeholder="Nom, par exemple Garage"></div><div class="row"><button id="store">Stocker le résultat</button><button id="list">Afficher les mémoires</button></div><ul id="memories"></ul>
+<details><summary>Importer et exporter</summary><textarea id="json" aria-label="Mémoires en JSON" placeholder="Objet JSON des mémoires"></textarea><div class="row"><button id="export">Exporter en JSON</button><button id="import">Importer</button></div></details></section>
+<section hidden><details><summary>Exemples et commandes</summary><ul>
+<li>« Enlève la dernière valeur » ou « Enlève jusqu’à 495 virgule 75 » (le montant indiqué est conservé).</li>
+<li>« Neuf virgule cinquante plus douze virgule quatre-vingt-dix-neuf »</li>
+<li>« 800 moins 15 pour cent » ou « 15 pour cent de 800 »</li>
+<li>« Racine carrée de 25 multipliée par 8 »</li>
+<li>« Stocke le résultat sous Garage » ou « Stocke 1250 pour Garage »</li>
+<li>« Garage plus 200 », « Rappelle Garage », « Liste les mémoires »</li>
+<li>« Remplace 50,50 par moins 2,50 », « Annule »</li>
+<li>« Supprime Garage », « Remplace Garage par 1800 »</li>
+<li>« Enlève tout » ou « Supprime tout » vide le calcul courant. « Annule » le restaure.</li><li>« Multiplie le résultat par 3 »</li></ul></details>
+<details><summary>Historique</summary><ol id="history"></ol></details></section>
+</main><script>
+(function(){
+const units={zero:0,un:1,une:1,deux:2,trois:3,quatre:4,cinq:5,six:6,sept:7,huit:8,neuf:9,dix:10,onze:11,douze:12,treize:13,quatorze:14,quinze:15,seize:16,vingt:20,trente:30,quarante:40,cinquante:50,soixante:60,septante:70,nonante:90,huitante:80};
+const numberWords=new Set([...Object.keys(units),'vingts','cents','cent','mille','million','millions','milliard','milliards','et']);
+const norm=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[’']/g,' ').replace(/(?<=[a-z])[-–](?=[a-z])/g,' ').replace(/\s+/g,' ').trim();
+const fmt=n=>new Intl.NumberFormat('fr-FR',{maximumFractionDigits:12}).format(n);
+function words(a){
+ let total=0,g=0;
+ for(let i=0;i<a.length;i++){
+ let w=a[i];if(w==='et')continue;
+ if(w==='quatre' && (a[i+1]==='vingt'||a[i+1]==='vingts')){g+=80;i++;continue}
+ if(w==='cent'||w==='cents'){g=(g||1)*100;continue}
+ if(w==='mille'){total+=(g||1)*1000;g=0;continue}
+ if(w==='million'||w==='millions'||w==='milliard'||w==='milliards'){total+=(g||1)*(w.startsWith('milliard')?1e9:1e6);g=0;continue}
+ if(w==='vingts')w='vingt';
+ if(!(w in units))throw Error('Nombre non reconnu');g+=units[w];
+ }return total+g
+}
+function lex(s,mem={}){
+ let t=norm(s).replace(/(\d)[\u00a0\u202f ](?=\d{3}(?:\D|$))/g,'$1').match(/\d+(?:[.,]\d+)?|[a-z]+|[()+*/%^×÷−+-]/g)||[];
+ let names=Object.keys(mem).map(n=>({parts:norm(n).split(' '),v:mem[n]})).sort((a,b)=>b.parts.length-a.parts.length);
+ let out=[];
+ for(let i=0;i<t.length;){
+ let m=names.find(n=>n.parts.every((p,j)=>t[i+j]===p));
+ if(m){out.push({n:m.v});i+=m.parts.length;continue}
+ if(/^\d/.test(t[i])){
+ let n=Number(t[i].replace(',','.'));i++;
+ if(t[i]==='virgule'){i++;let b=[];while(i<t.length&&(numberWords.has(t[i])||/^\d+$/.test(t[i])))b.push(t[i++]);if(!b.length)throw Error('Décimales manquantes');let f=b.every(w=>/^\d+$/.test(w)||units[w]<10)?b.map(w=>/^\d+$/.test(w)?w:String(units[w])).join(''):String(words(b));n=Number(n+'.'+f)}
+ out.push({n});continue
+ }
+ if(numberWords.has(t[i]) && t[i]!=='et'){
+ let a=[];while(i<t.length && numberWords.has(t[i])){if(t[i]==='et' && !numberWords.has(t[i+1]))break;a.push(t[i++])}
+ let n=words(a);
+ if(t[i]==='virgule'){i++;let b=[];while(i<t.length && (numberWords.has(t[i])||/^\d+$/.test(t[i])))b.push(t[i++]);if(!b.length)throw Error('Décimales manquantes');
+ let frac=b.every(w=>/^\d+$/.test(w)||units[w]<10)?b.map(w=>/^\d+$/.test(w)?w:String(units[w])).join(''):String(words(b));
+ n=Number(n+'.'+frac)}
+ out.push({n});continue
+ }
+ let w=t[i++],next=t[i];
+ if(w==='plus')out.push('+');else if(w==='moins')out.push('-');
+ else if(w==='multiplie'||w==='multipliee'||w==='multiplier'||w==='fois'){out.push('*');if(next==='par')i++}
+ else if(w==='divise'||w==='divisee'||w==='diviser'){out.push('/');if(next==='par')i++}
+ else if(w==='sur')out.push('/');
+ else if(w==='pour' && (next==='cent'||next==='cents')){out.push('%');i++}
+ else if(w==='pourcentage'||w==='%')out.push('%');
+ else if(w==='de'&&out[out.length-1]==='%')out.push('of');
+ else if(w==='racine'&&next==='carree'){out.push('sqrt');i++;if(t[i]==='de')i++}
+ else if(w==='carre')out.push('square');
+ else if(w==='puissance')out.push('^');
+ else if(w==='au'&&next==='carre'){out.push('square');i++}
+ else if(w==='a'&&next==='la'&&t[i+1]==='puissance'){out.push('^');i+=2}
+ else if(['+','-','−','*','/','×','÷','^','(',')'].includes(w))out.push(({'×':'*','÷':'/','−':'-'})[w]||w);
+ else throw Error('Mot non reconnu '+w);
+ }return out
+}
+function evaluate(s,mem={}){
+ let t=lex(s,mem),i=0;
+ function primary(){let v=t[i++];if(v==='-')return {v:-primary().v,p:false};if(v==='+')return primary();
+ if(v==='sqrt'){let x=primary().v;if(x<0)throw Error('Racine négative dans les réels');return {v:Math.sqrt(x),p:false}}
+ if(v==='('){let x=expr();if(t[i++]!==')')throw Error('Parenthèse manquante');return {v:x,p:false}}
+ if(v&&typeof v==='object')return {v:v.n,p:false};throw Error('Nombre attendu')}
+ function post(){let x=primary();while(t[i]==='%'||t[i]==='square'){let op=t[i++];x=op==='%'?{v:x.v/100,p:true}:{v:x.v*x.v,p:false}}if(t[i]==='of'){i++;x={v:x.v*power().v,p:false}}return x}
+ function power(){let x=post();if(t[i]==='^'){i++;x={v:x.v**power().v,p:false}}return x}
+ function term(){let x=power();while(t[i]==='*'||t[i]==='/'){let op=t[i++],y=power().v;if(op==='/'&&y===0)throw Error('Division par zéro');x={v:op==='*'?x.v*y:x.v/y,p:false}}return x}
+ function expr(){let x=term().v;while(t[i]==='+'||t[i]==='-'){let op=t[i++],y=term();x+=(op==='+'?1:-1)*(y.p?x*y.v:y.v)}return x}
+ let n=expr();if(i!==t.length)throw Error('Opération incomplète');if(!Number.isFinite(n))throw Error('Résultat hors limites');return Number(n.toPrecision(15))
+}
+function prepare(raw){
+ // Convert a complete French integer followed by two numeric cents.
+ const nw='z[eé]ro|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingts?|trente|quarante|cinquante|soixante|septante|nonante|huitante|cents?|mille|millions?|milliards?|et';
+ const mixed=new RegExp('(^|[^a-zà-ÿ])((?:'+nw+')(?:[ ‑-]+(?:'+nw+'))*) +([0-9]{2})(?= *(?:[+*/×÷−-]|(?:plus|moins|multipl|divis)|$))','gi');
+ raw=raw.replace(mixed,(_,prefix,a,b)=>prefix+String(words(norm(a).split(' ')))+','+b);
+
+ raw=raw.replace(/(\d)\s*[.,]\s+(?=\d{1,2}\b)/g,'$1,');
+ let s=raw.trim().replace(/\b(?:j['’]ai voulu corriger|qu['’]est[ -]ce que j['’]aurais d[ûu] faire)\b[\s\S]*$/i,'').trim();
+ // The browser may transcribe 46,08 as "46 zéro 8" or "46 zéro huit".
+ const digitWords={un:'1',une:'1',deux:'2',trois:'3',quatre:'4',cinq:'5',six:'6',sept:'7',huit:'8',neuf:'9'};
+ s=s.replace(/(\d+)\s+(?:virgule\s+)?(?:z[eé]ro|0)\s+(\d|un|une|deux|trois|quatre|cinq|six|sept|huit|neuf)\b/gi,(_,a,b)=>a+',0'+(digitWords[b.toLowerCase()]||b));
+
+ s=s.replace(/(\d+)[ \u00a0\u202f]+(\d{2})(?=\s*(?:[+*/×÷−-]|(?:plus|moins|multipl|divis)\b|$))/gi,'$1,$2');
+ // Apply an explicit spoken correction to the preceding numeric value.
+ const correction=/\s*[,;.!]?\s*(?:non[ ,.!]+)+(?:c['’]est|plut[oô]t|je veux dire)\s+((?:moins\s+|plus\s+|[+-]\s*)?\d+(?:[.,]\d+)?)/i;
+ let match;
+ while((match=correction.exec(s))){
+   let before=s.slice(0,match.index), after=s.slice(match.index+match[0].length);
+   let last=/(\d+(?:[.,]\d+)?)\s*$/.exec(before);
+   if(!last)throw Error('Correction sans nombre précédent');
+   let replacement=match[1].trim().replace(/^moins\s+/i,'-').replace(/^plus\s+/i,'+');
+   if(/^[+-]/.test(replacement)){
+     let prefix=before.slice(0,last.index).replace(/(?:\s*(?:[+-]|\bplus|\bmoins))\s*$/i,'');
+     s=prefix+' '+replacement+' '+after;
+   }else s=before.slice(0,last.index)+replacement+' '+after;
+ }
+ return s.trim();
+}
+globalThis.CalculatorCore={evaluate,fmt,norm,prepare,lex};
+})();
+</script><script>
+(function(){
+const {evaluate,fmt,norm,prepare,lex}=CalculatorCore,$=id=>document.getElementById(id);
+let state={mem:{},formula:'',value:null},undo=[],log=[];
+try{let saved=JSON.parse(localStorage.getItem('calculatrice-vocale-v1')||'{}');if(saved.mem && typeof saved.mem==='object')for(let [k,v] of Object.entries(saved.mem))if(Number.isFinite(v))Object.defineProperty(state.mem,k,{value:v,writable:true,enumerable:true,configurable:true})}catch{}
+const snapshot=()=>JSON.stringify(state);
+function change(){undo.push(snapshot());if(undo.length>100)undo.shift()}
+function persist(){try{localStorage.setItem('calculatrice-vocale-v1',JSON.stringify({mem:state.mem}))}catch{$('status').textContent='Stockage local indisponible.'}}
+function render(){
+ $('formula').textContent=state.formula;$('result').textContent=state.value===null?'—':fmt(state.value);
+ $('memories').replaceChildren();for(let [k,v] of Object.entries(state.mem)){let li=document.createElement('li');li.textContent=k+' = '+fmt(v);$('memories').append(li)}
+ $('history').replaceChildren();for(let h of log){let li=document.createElement('li');li.textContent=h;$('history').append(li)}
+ persist()
+}
+function message(s){$('status').textContent=s}
+function preview(){
+ let raw=$('entry').value.trim();
+ if(!raw){$('preview').textContent='—';$('preview-total').textContent='Total provisoire : 0';return}
+ try{
+  let input=prepare(raw.replace(/\bpoint\b/gi,'virgule'));
+  let tokens=lex(input,state.mem);
+  if(tokens.some(t=>typeof t==='string' && t!=='+')) throw Error('Aperçu réservé aux additions');
+  let shown=tokens.map(t=>typeof t==='object'?fmt(t.n):t).join(' ');
+  $('preview').textContent=shown || '—';
+  let complete=tokens.at(-1)==='+'?tokens.slice(0,-1):tokens;
+  if(!complete.length || complete.some((t,i)=>i%2===0?typeof t!=='object':t!=='+') || complete.length%2===0) throw Error('Montant à vérifier');
+  let sum=complete.reduce((a,t)=>a+(typeof t==='object'?Math.round(t.n*100):0),0)/100;
+  if(complete.some(t=>typeof t==='object' && Math.abs(t.n*100-Math.round(t.n*100))>1e-7))throw Error('Plus de deux décimales');
+  $('preview-total').textContent='Total provisoire : '+fmt(sum);
+ }catch(e){$('preview').textContent='À vérifier dans le texte dicté';$('preview-total').textContent='Total provisoire indisponible';}
+}
+$('entry').addEventListener('input',preview);
+function memset(k,v){k=k.trim();if(!k||['__proto__','constructor','prototype'].includes(k))throw Error('Nom invalide');let old=Object.hasOwn(state.mem,k);change();Object.defineProperty(state.mem,k,{value:v,writable:true,enumerable:true,configurable:true});message(k+' = '+fmt(v)+(old?' (remplacée)':''));render()}
+function find(k){return Object.keys(state.mem).find(n=>norm(n)===norm(k))}
+function setcalc(s,v){change();state.formula=s;state.value=v;log.push(s+' = '+fmt(v));render();message('Calcul terminé.')}
+function applyRemoval(raw){
+ // A command may follow the current addition, or be dictated in a new session.
+ let match=raw.match(/(?:^|\s|[,;.!])(?:enl[eè]ve|supprime|retire)\s+(?:la\s+derni[eè]re\s+valeur|jusqu[’']?\s*[àa]\s+(.+?))\s*[.!?]*$/i);
+ if(!match)return false;
+ let expression=raw.slice(0,match.index).trim().replace(/[,;.!]\s*$/,'') || state.formula;
+ try{
+  if(!expression)throw Error('Aucune addition à corriger.');
+  let tokens=lex(prepare(expression.replace(/\bpoint\b/gi,'virgule')),state.mem);
+  if(!tokens.length || tokens.length%2===0 || tokens.some((t,i)=>i%2===0?typeof t!=='object':t!=='+'))throw Error('Vérifie l’addition avant de la corriger.');
+  let nums=tokens.filter(t=>typeof t==='object').map(t=>t.n), end=nums.length-2;
+  if(match[1]!==undefined){
+   let targetTokens=lex(prepare(match[1].replace(/\bpoint\b/gi,'virgule')),state.mem);
+   if(targetTokens.length!==1 || typeof targetTokens[0]!=='object')throw Error('Montant demandé non reconnu.');
+   let target=targetTokens[0].n, positions=nums.map((n,i)=>n===target?i:-1).filter(i=>i>=0);
+   if(!positions.length)throw Error('Montant introuvable dans l’addition.');
+   // Repeating the command moves to the previous occurrence if already at the last one.
+   end=positions.at(-1);
+   if(end===nums.length-1 && positions.length>1)end=positions.at(-2);
+  }
+  let kept=nums.slice(0,end+1);change();state.formula=kept.map(n=>String(n).replace('.',',')).join(' + ');state.value=kept.length?Number((kept.reduce((a,n)=>a+Math.round(n*100),0)/100).toFixed(2)):null;
+  $('entry').value=state.formula;render();preview();message(kept.length?'Addition corrigée. Vérifie les montants.':'Dernière valeur supprimée.');
+ }catch(e){message('À vérifier : '+e.message)}
+ return true;
+}
+function run(raw){
+ if(applyRemoval(raw))return;
+ let s=raw.trim().replace(/[.!?]+$/,'').replace(/\bpoint\b/gi,'virgule');if(!s)return;
+ let n=norm(s),m;
+ try{
+ if(n==='annule'){if(!undo.length){message('Rien à annuler.');return}state=JSON.parse(undo.pop());$('entry').value=state.formula;log.push('Dernière modification annulée');render();message('Modification annulée.');return}
+ const command=n.replace(/[,.!?;:]+/g,' ').replace(/\s+/g,' ').trim();
+ if(n==='nouveau calcul'||/^(?:(?:enleve|supprime|efface) tout)(?: (?:non |puis |ou |je veux dire )?(?:enleve|supprime|efface) tout)*$/.test(command)){
+   change();state.formula='';state.value=null;$('entry').value='';render();message('Calcul effacé. Mémoires conservées.');return
+ }
+ if(n==='liste les memoires'){$('memories').scrollIntoView();message('Mémoires affichées.');return}
+ if(n==='efface toutes les memoires'){if(confirm('Effacer toutes les mémoires ?')){change();state.mem={};render();message('Mémoires effacées.')}return}
+ if((m=s.match(/^stock(?:e|er) le r[ée]sultat sous (.+)$/i))){if(state.value===null)throw Error('Aucun résultat');memset(m[1],state.value);return}
+ if((m=s.match(/^stock(?:e|er) (.+?) pour (.+)$/i))){memset(m[2],evaluate(m[1],state.mem));return}
+ if((m=s.match(/^rappelle (.+)$/i))){let k=find(m[1]);if(!k)throw Error('Mémoire inconnue');message(k+' = '+fmt(state.mem[k]));return}
+ if((m=s.match(/^supprime (.+)$/i))){let k=find(m[1]);if(!k)throw Error('Mémoire inconnue');change();delete state.mem[k];render();message('Mémoire supprimée.');return}
+ if((m=s.match(/^remplace (.+?) par (.+)$/i))){
+ let k=find(m[1]);if(k){memset(k,evaluate(m[2],state.mem));return}
+ if(!state.formula)throw Error('Aucun calcul à corriger');
+ let re=new RegExp('(?<![\\d.,])'+m[1].replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![\\d.,])','g'),matches=[...state.formula.matchAll(re)];
+ if(matches.length!==1)throw Error(matches.length?'Plusieurs occurrences : précise laquelle':'Valeur introuvable dans la formule');
+ let f=state.formula.replace(re,()=>m[2]);
+ f=f.replace(/\+\s*(?:moins\s+|-(?=\s*\d))/gi,' - ').replace(/-\s*(?:moins\s+|-(?=\s*\d))/gi,' + ').replace(/([+-])\s*plus\s+/gi,'$1 ');
+ setcalc(f,evaluate(f,state.mem));return
+ }
+ if((m=n.match(/^(multiplie|divise|ajoute|soustrais) le resultat (?:par |de )?(.+)$/))){
+ if(state.value===null)throw Error('Aucun résultat');let op=({multiplie:'*',divise:'/',ajoute:'+',soustrais:'-'})[m[1]];let f='('+state.formula+') '+op+' '+m[2];setcalc(f,evaluate(f,state.mem));return
+ }
+ s=prepare(s);
+ let f=s.replace(/\b(?:et )?l['’]ensemble (?:est )?(multiplie|multiplié|divise|divisé) par /gi,(_,op)=>' ) '+(/^m/i.test(op)?'*':'/')+' ');
+ if(f.includes(' ) '))f='('+f;
+ $('entry').value=f;setcalc(f,evaluate(f,state.mem))
+ }catch(e){message('À vérifier : '+e.message)}
+}
+$('calc').onclick=()=>run($('entry').value);$('entry').onkeydown=e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();run($('entry').value)}};
+$('new').onclick=()=>{run('Nouveau calcul');$('entry').value='';preview();$('entry').focus()};$('undo').onclick=()=>run('Annule');
+$('store').onclick=()=>{try{if(state.value===null)throw Error('Aucun résultat');memset($('name').value,state.value)}catch(e){message(e.message)}};
+$('list').onclick=()=>run('Liste les mémoires');
+$('export').onclick=()=>{$('json').value=JSON.stringify(state.mem,null,2);message('JSON prêt à copier.')};
+$('import').onclick=()=>{try{let obj=JSON.parse($('json').value);if(!obj||Array.isArray(obj)||typeof obj!=='object'||Object.entries(obj).some(([k,v])=>!k.trim()||!Number.isFinite(v)||['__proto__','constructor','prototype'].includes(k)))throw Error('JSON invalide');for(let [k,v] of Object.entries(obj)){let old=find(k);if(old&&state.mem[old]!==v&&!confirm('Remplacer '+old+' par '+fmt(v)+' ?'))return}change();for(let [k,v] of Object.entries(obj)){let old=find(k);Object.defineProperty(state.mem,old||k,{value:v,writable:true,enumerable:true,configurable:true})}render();message('Mémoires importées.')}catch(e){message(e.message)}};
+$('copy').onclick=async()=>{if(state.value===null)return;try{await navigator.clipboard.writeText(String(state.value).replace('.',','));message('Résultat copié.')}catch{message('Copie indisponible dans ce navigateur.')}};
+$('read').onclick=()=>{if(state.value!==null&&'speechSynthesis' in window){let u=new SpeechSynthesisUtterance(fmt(state.value));u.lang='fr-FR';speechSynthesis.speak(u)}};
+// Final speech segments are consumed once; interim segments are display-only.
+function processFinalSpeech(base, segment){
+ let joined=(base+' '+segment).trim();
+ const start=/(?:enl[eè]ve|supprime|retire)\s+(?:la\s+derni[eè]re\s+valeur|jusqu[’']?\s*[àa]\s+)/ig;
+ let matches=[...joined.matchAll(start)];
+ if(!matches.length)return joined;
+ let current=joined.slice(0,matches[0].index).trim();
+ for(let i=0;i<matches.length;i++){
+  let begin=matches[i].index, end=i+1<matches.length?matches[i+1].index:joined.length;
+  let piece=joined.slice(begin,end).trim(), rest='';
+  // An addition after a command starts a new portion of the calculation.
+  let plus=piece.search(/\s+(?:plus|\+)\s+/i);
+  if(plus>=0){rest=piece.slice(plus).trim();piece=piece.slice(0,plus).trim()}
+  let candidate=(current+' '+piece).trim();$('entry').value=candidate;
+  let handled=applyRemoval(candidate);
+  if(!handled || /^À vérifier/.test($('status').textContent))return [candidate,rest,joined.slice(end)].filter(Boolean).join(' ');
+  current=$('entry').value;
+  if(rest)current=(current+' '+rest).trim();
+ }
+ return current;
+}
+let Speech=window.SpeechRecognition||window.webkitSpeechRecognition,rec=null;
+$('mic').onclick=()=>{
+ if(!Speech){message('Dictée indisponible ici. Essaie Chrome ou saisis le texte.');return}
+ if(rec){rec.stop();return}
+ try{rec=new Speech();rec.lang='fr-FR';rec.interimResults=true;rec.continuous=true;let base=$('entry').value.trim(),processed=0;let r=rec;
+ r.onstart=()=>{$('mic').textContent='■ Terminer la dictée';message('Écoute en cours…')};
+ r.onresult=e=>{
+  while(processed<e.results.length && e.results[processed].isFinal){base=processFinalSpeech(base,e.results[processed][0].transcript);processed++}
+  let interim=Array.from(e.results).slice(processed).map(x=>x[0].transcript).join(' ');
+  $('entry').value=[base,interim].filter(Boolean).join(' ').trim();preview();
+ };
+ r.onerror=e=>message('Dictée interrompue : '+e.error);
+ r.onend=()=>{rec=null;$('mic').textContent='🎙 Dicter';if($('status').textContent==='Écoute en cours…')message('Vérifie le texte puis clique sur Calculer.')};r.start()
+ }catch(e){rec=null;message('Microphone indisponible.')}
+};
+render();preview()
+})();
+</script></body></html>
