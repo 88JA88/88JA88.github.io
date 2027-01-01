@@ -1,6 +1,6 @@
 'use strict';
 const PREFIXE = 'la-traque-du-loup-';
-const CACHE = PREFIXE + 'v1';
+const CACHE = PREFIXE + 'v2';
 const FICHIERS = ['./index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
