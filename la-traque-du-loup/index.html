@@ -215,8 +215,11 @@ function appliquer(s, m) {
   if (attaque) { g[m.y][m.x] = ''; ambulances.push([m.y,m.x]); }
   const suivi = variante.value === 'tenaille' ? {blesses,ambulances} : {};
   if (attaque && blesses >= seuilBlessures) {
+    const entreeBergerie = phase === 'aller' && estSortie(m.y,m.x);
+    const moutonEmporte = phase === 'retour' && m.y === 0 && PORTES_TANIERE.includes(m.x);
+    if (entreeBergerie) phase = 'bergerie';
     g[m.y][m.x] = 'loup';
-    return {grille:g,tour:'berger',nbLoup,resultat:'loup',phase,causeVictoire:'deux-bergers-blesses',...suivi};
+    return {grille:g,tour:'berger',nbLoup,resultat:'loup',phase,causeVictoire:'deux-bergers-blesses',moutonEmporte,...suivi};
   }
   if (variante.value === 'tenaille' && piece === 'loup' && phase === 'aller' && estSortie(m.y,m.x))
     return {grille:g,tour:'berger',nbLoup,resultat:'',phase:'bergerie',entree:[m.y,m.x],...suivi};
@@ -357,7 +360,7 @@ function jouer(m) {
     if (variante.value === 'tenaille') {
       if (phaseAvant === 'aller' && etat.phase === 'bergerie') ouvrirPorte(m.y,m.x);
       else if (m.sortieBergerie && estSortie(m.y,m.x)) ouvrirPorte(m.y,m.x);
-      else if (etat.phase === 'retour' && etat.resultat === 'loup' && etat.causeVictoire !== 'deux-bergers-blesses' && m.y === 0 && PORTES_TANIERE.includes(m.x)) ouvrirPorte(m.y,m.x);
+      else if (etat.phase === 'retour' && etat.resultat === 'loup' && m.y === 0 && PORTES_TANIERE.includes(m.x)) ouvrirPorte(m.y,m.x);
     } else if (etat.resultat === 'loup' && estSortie(m.y,m.x)) ouvrirPorte(m.y,m.x);
   }
   dernierCoup = m.sortieBergerie ? `Le loup ressort avec un mouton en ${coord(m.y,m.x)}.` : bergerAttaque ? `Le loup blesse un berger en ${coord(m.y,m.x)}${etat.phase === 'bergerie' ? ' et entre dans la bergerie.' : '.'}` : etat.phase === 'bergerie' && piece === 'loup' ? `Le loup entre dans la bergerie en ${coord(m.y,m.x)}.` : `${piece === 'loup' ? 'Loup' : piece === 'chien' ? 'Chien' : 'Berger'} : ${coord(m.r,m.c)} → ${coord(m.y,m.x)}`;
@@ -497,18 +500,58 @@ function rechercher(s, profondeur, alpha, beta) {
   }
   return meilleur;
 }
+function estRetourTaniere(s, m) {
+  if (m.y !== 0 || !PORTES_TANIERE.includes(m.x)) return false;
+  const apres=appliquer(s,m);
+  return apres.resultat==='loup' && (apres.causeVictoire!=='deux-bergers-blesses' || apres.moutonEmporte);
+}
+function reponsesBergers(s) {
+  const coupsPossibles=coupsEtat(s,'berger');
+  return coupsPossibles.length ? coupsPossibles.map(m=>appliquer(s,m)) : [{...s,tour:'loup'}];
+}
+function risqueTenailleApres(s) {
+  if (s.resultat) return s.resultat==='berger';
+  return reponsesBergers(s).some(reponse=>tenaille(reponse.grille));
+}
+function retourGarantiAuProchainCoup(s,m) {
+  const apres=appliquer(s,m);
+  if (apres.resultat) return false;
+  return reponsesBergers(apres).every(reponse => !reponse.resultat && coupsEtat(reponse,'loup').some(coup=>estRetourTaniere(reponse,coup)));
+}
+function distanceTaniere(r,c) {
+  return Math.min(...PORTES_TANIERE.map(x=>Math.max(r,Math.abs(c-x))));
+}
 function choisirOrdinateur(s) {
   const maximise = s.tour === 'loup';
   let mouvements = coupsEtat(s,s.tour);
-  // Priorités du loup automatique : entrer dans la bergerie, puis blesser un berger isolé à portée.
   if (variante.value === 'tenaille' && s.tour === 'loup') {
-    const entrees = (!s.phase || s.phase === 'aller') ? mouvements.filter(m => estSortie(m.y,m.x)) : [];
-    const attaques = mouvements.filter(m => m.attaque);
-    if (entrees.length) mouvements = entrees;
-    else if (attaques.length) mouvements = attaques;
-    else {
-      const victoires = mouvements.filter(m => appliquer(s,m).resultat === 'loup');
-      if (victoires.length) mouvements = victoires;
+    if (s.phase === 'retour' || s.phase === 'sortie') {
+      const retours=mouvements.filter(m=>estRetourTaniere(s,m));
+      if (retours.length) mouvements=retours;
+      else {
+        const positionLoup=position(s.grille,'loup');
+        const attaquePermise=m=>!m.attaque || (positionLoup && distanceTaniere(m.y,m.x)<distanceTaniere(positionLoup[0],positionLoup[1]) && !risqueTenailleApres(appliquer(s,m)));
+        const garantis=mouvements.filter(m=>attaquePermise(m) && retourGarantiAuProchainCoup(s,m));
+        if (garantis.length) mouvements=garantis;
+        else {
+          const loup=position(s.grille,'loup');
+          const attaquesValides=mouvements.filter(m=>m.attaque && loup && distanceTaniere(m.y,m.x)<distanceTaniere(loup[0],loup[1]) && !risqueTenailleApres(appliquer(s,m)));
+          if (attaquesValides.length) mouvements=attaquesValides;
+          else {
+            const autres=mouvements.filter(m=>!m.attaque);
+            if (autres.length) {
+              const sansDanger=autres.filter(m=>!risqueTenailleApres(appliquer(s,m)));
+              mouvements=sansDanger.length?sansDanger:autres;
+            }
+          }
+        }
+      }
+    } else {
+      const entrees = (!s.phase || s.phase === 'aller') ? mouvements.filter(m => estSortie(m.y,m.x)) : [];
+      const attaques = mouvements.filter(m => m.attaque);
+      if (entrees.length) mouvements=entrees;
+      else if (attaques.length) mouvements=attaques;
+      else { const victoires=mouvements.filter(m=>appliquer(s,m).resultat==='loup'); if(victoires.length) mouvements=victoires; }
     }
   }
   const possibilites = ordonner(s,mouvements);
@@ -529,7 +572,7 @@ function pointsPartie(s) {
   let berger=0,loup=0;
   const blessureVictoire=s.causeVictoire==='deux-bergers-blesses';
   const mouton=['bergerie','sortie','retour'].includes(s.phase);
-  if(s.resultat==='loup' && !blessureVictoire) {berger-=3;loup+=3;}
+  if(s.resultat==='loup' && (!blessureVictoire || s.moutonEmporte)) {berger-=3;loup+=3;}
   else if(mouton) {berger-=1;loup+=1;}
   if(s.resultat==='berger') {berger+=3;loup-=3;}
   if(blessureVictoire) {berger-=5;loup+=1;}
