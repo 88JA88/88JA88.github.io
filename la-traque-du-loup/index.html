@@ -47,9 +47,9 @@ const mode = document.getElementById('mode');
 const message = document.getElementById('message');
 const compteur = document.getElementById('compteur');
 const annuler = document.getElementById('annuler');
-let annulationsRestantes = {loup:3, berger:3};
+let annulationsRestantes = {loup:20, berger:20};
 function lireQuota(id) { const v=document.getElementById(id).value; if (v === '-1') return -1; const n=Number.parseInt(v,10); return Number.isInteger(n) && n >= 0 ? n : 3; }
-function lireReglages() { N=Number(document.getElementById('taille').value); SORTIES=[1,Math.floor(N/2),N-2]; PORTES_TANIERE=[...SORTIES]; LIMITE=N===5?20:N===7?25:30; COUPS_RETOUR=1; seuilBlessures=N===5?1:N===7?3:5; annulationsRestantes={loup:3,berger:3}; }
+function lireReglages() { N=Number(document.getElementById('taille').value); SORTIES=[1,Math.floor(N/2),N-2]; PORTES_TANIERE=[...SORTIES]; LIMITE=100; COUPS_RETOUR=1; seuilBlessures=N===5?1:N===7?3:5; annulationsRestantes={loup:20,berger:20}; }
 let etat, selection, histoire, attente, session = 0, dernierCoup = '', demarre = false, porteDepartLoup = null;
 const portesOuvertes = new Map();
 function clePorte(r,c) { return `${r},${c}`; }
@@ -516,7 +516,7 @@ function reponsesBergers(s) {
 }
 function risqueTenailleApres(s) {
   if (s.resultat) return s.resultat==='berger';
-  return reponsesBergers(s).some(reponse=>tenaille(reponse.grille));
+  return reponsesBergers(s).some(reponse=>reponse.resultat==='berger' || tenaille(reponse.grille));
 }
 function retourGarantiAuProchainCoup(s,m) {
   const apres=appliquer(s,m);
@@ -597,26 +597,68 @@ function distanceTrajetBergerie(s,m,porteOccupee) {
       const cible=y===N-1 && cibles.includes(x);
       if(g[y][x] && !cible) continue;
       if(cible) return d+1;
-      const positionSimulee=copie(g); positionSimulee[y][x]='loup';
-      if(risqueTenailleApres({...apres,grille:positionSimulee,tour:'berger',phase:'aller',resultat:''})) continue;
       visites.add(cle);file.push([y,x,d+1]);
     }
   }
   return Infinity;
 }
+// Repérer une brèche libre dans une rangée occupée par plusieurs défenseurs.
+// Après chaque réponse adverse, le loup peut choisir une brèche différente.
+function brecheSecurisee(s,m) {
+  if (m.attaque) return false;
+  const apres=appliquer(s,m);
+  if (apres.resultat || apres.phase === 'bergerie') return false;
+  const rangee=m.y+1;
+  if (rangee>=N) return false;
+  const defenseurs=apres.grille[rangee].filter(p=>p==='berger'||p==='chien').length;
+  if (defenseurs<2) return false;
+  return reponsesBergers(apres).every(reponse=>{
+    if (reponse.resultat) return false;
+    const breches=coupsEtat(reponse,'loup').filter(c=>c.y===rangee && !c.attaque && !reponse.grille[c.y][c.x]);
+    return breches.some(franchir=>{
+    const franchie=appliquer(reponse,franchir);
+    if (franchie.phase==='bergerie' || franchie.resultat==='loup') return true;
+    if (franchie.resultat) return false;
+    return reponsesBergers(franchie).every(suite=>{
+      if (suite.resultat) return false;
+      return coupsEtat(suite,'loup').some(c=>{
+        const prochain=appliquer(suite,c);
+        return prochain.phase==='bergerie' || prochain.resultat==='loup' || (!prochain.resultat && !risqueTenailleApres(prochain));
+      });
+    });
+    });
+  });
+}
+// Franchissement immédiat d'une brèche dans la rangée des défenseurs.
+function brecheImmediateSecurisee(s,m) {
+  const depart=position(s.grille,'loup');
+  if (!depart || m.attaque || m.y!==depart[0]+1 || s.grille[m.y][m.x]) return false;
+  if (s.grille[m.y].filter(p=>p==='berger'||p==='chien').length<2) return false;
+  const apres=appliquer(s,m);
+  if (apres.phase==='bergerie' || apres.resultat==='loup') return true;
+  if (apres.resultat) return false;
+  return reponsesBergers(apres).every(reponse=>{
+    if (reponse.resultat) return false;
+    return coupsEtat(reponse,'loup').some(c=>{
+      const suite=appliquer(reponse,c);
+      return suite.phase==='bergerie' || suite.resultat==='loup' || (!suite.resultat && !risqueTenailleApres(suite));
+    });
+  });
+}
 function prioriteCentreTrajet(s,mouvements) {
   const depart=position(s.grille,'loup');
   if(!depart || !mouvements.length) return mouvements;
-  const marge=c=>Math.min(c,N-1-c);
-  const rapprocheCentre=mouvements.filter(m=>marge(m.x)>marge(depart[1]));
-  let choix=rapprocheCentre.length ? rapprocheCentre : mouvements;
+  // Comparer d'abord les chemins actuellement libres, puis les portes avec berger isolé.
   for(const porteOccupee of [false,true]) {
-    const distances=choix.map(m=>({m,d:distanceTrajetBergerie(s,m,porteOccupee)}));
+    const distances=mouvements.map(m=>({m,d:distanceTrajetBergerie(s,m,porteOccupee)}));
     const meilleur=Math.min(...distances.map(x=>x.d));
     if(Number.isFinite(meilleur)) return distances.filter(x=>x.d===meilleur).map(x=>x.m);
   }
-  return choix;
+  const marge=c=>Math.min(c,N-1-c);
+  const rapprocheCentre=mouvements.filter(m=>marge(m.x)>marge(depart[1]));
+  return rapprocheCentre.length ? rapprocheCentre : mouvements;
 }
+
 function choisirOrdinateur(s) {
   const maximise = s.tour === 'loup';
   let mouvements = coupsEtat(s,s.tour);
@@ -658,10 +700,7 @@ function choisirOrdinateur(s) {
       else {
         const sansDanger=mouvements.filter(m=>!risqueTenailleApres(appliquer(s,m)));
         if(sansDanger.length) mouvements=sansDanger;
-        const estimation=mouvements.map(m=>({m,d:distancePorteAvantDefenseurs(s,m)}));
-        const meilleur=Math.min(...estimation.map(e=>e.d));
-        if(Number.isFinite(meilleur)) mouvements=estimation.filter(e=>e.d===meilleur).map(e=>e.m);
-        else mouvements=prioriteCentreTrajet(s,mouvements);
+        mouvements=prioriteCentreTrajet(s,mouvements);
       }
     }
   }
